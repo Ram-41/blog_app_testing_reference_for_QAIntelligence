@@ -1,0 +1,58 @@
+[project]
+name = "fastapi-blog"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Ramcharan", email = "pinnelaramcharan72@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "aiosmtplib>=5.1.3",
+    "aiosqlite>=0.22.1",
+    "alembic>=1.20.1",
+    "boto3>=1.44.13",
+    "fastapi[standard]>=0.165.0",
+    "greenlet>=3.5.6",
+    "pillow>=13.0.0",
+    "psycopg[binary]>=3.3.9",
+    "pwdlib[argon2]>=0.4.2",
+    "pydantic-settings>=2.16.3",
+    "pyjwt>=2.15.1",
+    "sqlalchemy>=2.1.9",
+]
+
+[project.scripts]
+fastapi-blog = "fastapi_blog:main"
+
+[build-system]
+requires = ["uv_build>=0.12.1,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "allure-pytest>=2.16.2",
+    "bandit>=1.9.4",
+    "moto[s3]>=5.2.6",
+    "playwright>=1.65.2",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "pytest-rerunfailures>=16.7",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+junit_family = "xunit1"
+testpaths = ["tests"]
+markers = [
+    "e2e: Real Chromium browser end-to-end tests powered by Playwright",
+]
+
+[tool.coverage.run]
+omit = [
+    ".venv/*",
+    "tests/*",
+    "alembic/*",
+    "populate_db.py",
+    "check_s3.py",
+]
