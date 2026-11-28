@@ -108,12 +108,19 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]):
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    """Export captured W3C trace spans & logs to reports/otel-telemetry.json for CI ingestion."""
+    """Export captured W3C trace spans & logs to OTEL_OUTPUT_FILE for CI ingestion."""
     if not _COLLECTED_SPANS:
         return
-    out_dir = Path(session.config.rootpath) / "reports"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = out_dir / "otel-telemetry.json"
+    custom_path = os.environ.get("OTEL_OUTPUT_FILE", "").strip()
+    if custom_path:
+        out_file = Path(custom_path)
+        if not out_file.is_absolute():
+            out_file = Path(session.config.rootpath) / out_file
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        out_dir = Path(session.config.rootpath) / "reports"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_file = out_dir / "otel-telemetry.json"
     out_file.write_text(
         json.dumps({"spans": _COLLECTED_SPANS, "logs": _COLLECTED_LOGS}, indent=2),
         encoding="utf-8",
