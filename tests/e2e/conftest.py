@@ -1,4 +1,4 @@
-"""Playwright E2E fixtures: live FastAPI server (or E2E_BASE_URL), traceparent & failure screenshots."""
+"""Playwright E2E fixtures: live FastAPI server, W3C traceparent, traces & failure screenshots."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 import allure
+import httpx
 import pytest
 from playwright.sync_api import Browser, Page, sync_playwright
 
@@ -28,7 +29,7 @@ def _wait_until_ready(url: str, timeout_seconds: float = 25.0) -> None:
     last_err: Exception | None = None
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen(url, timeout=2.0) as resp:  # nosec B310 - local/configured E2E target
+            with urllib.request.urlopen(url, timeout=2.0) as resp:  # nosec B310
                 if resp.status < 500:
                     return
         except Exception as exc:  # noqa: BLE001
@@ -104,6 +105,25 @@ def live_server_url() -> Generator[str, None, None]:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+        # Clean up committed E2E rows from isolated local test_blog so subsequent suites start clean
+        cleanup_code = (
+            "import asyncio, sys\n"
+            "if sys.platform == 'win32': "
+            "asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())\n"
+            "from database import Base, engine\n"
+            "import models\n"
+            "async def cleanup():\n"
+            "    async with engine.begin() as conn:\n"
+            "        await conn.run_sync(Base.metadata.drop_all)\n"
+            "    await engine.dispose()\n"
+            "asyncio.run(cleanup())\n"
+        )
+        subprocess.run(  # nosec B603
+            [sys.executable, "-c", cleanup_code],
+            cwd=str(project_root),
+            env=env,
+            check=False,
+        )
 
 
 @pytest.fixture(scope="session")
@@ -116,12 +136,19 @@ def browser() -> Generator[Browser, None, None]:
 
 
 @pytest.fixture
+def e2e_api(live_server_url: str) -> Generator[httpx.Client, None, None]:
+    """Sync HTTP API helper for fast E2E test data seeding and teardown."""
+    with httpx.Client(base_url=live_server_url, timeout=15.0) as api_client:
+        yield api_client
+
+
+@pytest.fixture
 def e2e_page(
     request: pytest.FixtureRequest,
     browser: Browser,
     live_server_url: str,
 ) -> Generator[Page, None, None]:
-    """Isolated Chromium context per test with W3C traceparent header & failure screenshot capture."""
+    """Isolated Chromium context with W3C traceparent, Playwright trace & failure screenshot."""
     trace_id = getattr(request.node, "_sentinelqa_trace_id", uuid.uuid4().hex)
     span_id = getattr(request.node, "_sentinelqa_span_id", uuid.uuid4().hex[:16])
 
@@ -129,6 +156,7 @@ def e2e_page(
         base_url=live_server_url,
         viewport={"width": 1280, "height": 800},
     )
+    context.tracing.start(screenshots=True, snapshots=True)
 
     # Inject W3C traceparent strictly on same-origin app requests (never on 3rd-party CDNs)
     def _inject_traceparent(route):
@@ -141,6 +169,11 @@ def e2e_page(
     context.route(f"{live_server_url}/**", _inject_traceparent)
     page = context.new_page()
     page.set_default_timeout(15_000)
+
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page._captured_page_errors = page_errors  # type: ignore[attr-defined]
+
     yield page
 
     rep_call = getattr(request.node, "rep_call", None)
@@ -154,6 +187,19 @@ def e2e_page(
             name=f"failure-{request.node.name}",
             attachment_type=allure.attachment_type.PNG,
         )
+
+        traces_dir = Path(request.config.rootpath) / "reports" / "traces"
+        traces_dir.mkdir(parents=True, exist_ok=True)
+        trace_path = traces_dir / f"{request.node.name}.zip"
+        context.tracing.stop(path=str(trace_path))
+        allure.attach.file(
+            str(trace_path),
+            name=f"trace-{request.node.name}",
+            attachment_type="application/zip",
+            extension="zip",
+        )
+    else:
+        context.tracing.stop()
 
     context.close()
 

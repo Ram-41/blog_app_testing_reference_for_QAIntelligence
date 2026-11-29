@@ -44,15 +44,35 @@ dev = [
 [tool.pytest.ini_options]
 junit_family = "xunit1"
 testpaths = ["tests"]
+addopts = "--strict-markers"
 markers = [
+    "unit: Fast, isolated unit tests with zero database or network dependencies",
+    "smoke: Critical-path sanity checks for rapid release gating",
+    "integration: API, PostgreSQL ORM, Alembic, and mocked S3 integration tests",
+    "contract: OpenAPI schema, strict Pydantic response, and HTTP header contract tests",
+    "security: OWASP AppSec, JWT, RBAC/IDOR, XSS, SQLi, and upload hardening tests",
+    "performance: Latency SLA budgets, N+1 SQL query guards, and concurrency safety tests",
     "e2e: Real Chromium browser end-to-end tests powered by Playwright",
+    "accessibility: WCAG landmark, form label, alt text, keyboard, and responsive UI checks",
 ]
 
 [tool.coverage.run]
+concurrency = ["greenlet", "thread"]
 omit = [
     ".venv/*",
     "tests/*",
     "alembic/*",
     "populate_db.py",
     "check_s3.py",
+    "scripts/*",
+    "src/*",
+]
+
+[tool.coverage.report]
+precision = 1
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
 ]

@@ -27,6 +27,7 @@ import boto3
 import pytest
 from httpx import ASGITransport, AsyncClient
 from moto import mock_aws
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -139,6 +140,7 @@ def test_engine():
 @pytest.fixture(scope="session")
 async def setup_database(test_engine):
     async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
 
     yield
@@ -237,3 +239,18 @@ async def login_user(
 
 def auth_header(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def sql_query_counter(test_engine):
+    """Record SQL statements executed against test_engine during a test (for N+1 detection)."""
+    queries: list[str] = []
+
+    def _before_cursor_execute(conn, cursor, statement, parameters, context, executemany):
+        queries.append(statement)
+
+    event.listen(test_engine.sync_engine, "before_cursor_execute", _before_cursor_execute)
+    try:
+        yield queries
+    finally:
+        event.remove(test_engine.sync_engine, "before_cursor_execute", _before_cursor_execute)

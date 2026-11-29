@@ -1,10 +1,12 @@
 // Production-Grade Declarative Jenkins Pipeline for FastAPI Blog
 // Features:
 //  - Dual triggers: Nightly 2:00 AM full regression (cron) + real-time GitHub Push
+//  - Granular execution modes: ci_full, nightly_regression, smoke_only, unit_and_api, security_only, e2e_only
 //  - Parallel Static Quality (Ruff) & SAST Security (Bandit) gates
-//  - Reversible Alembic PostgreSQL migration check (upgrade -> downgrade -> upgrade)
-//  - Pytest API/DB/S3 suite (JUnit XML, Allure JSON, Coverage XML/HTML, Flaky retries, OTel)
-//  - Real Chromium Playwright E2E suite (W3C traceparent, JUnit XML, Allure, Failure Screenshots)
+//  - Fail-fast Isolated Unit Test gate (zero DB/network)
+//  - Reversible Alembic PostgreSQL migration gate (upgrade -> downgrade -> upgrade)
+//  - Pytest Smoke/Integration/Contract/Security/Performance suite with Coverage Quality Gate
+//  - Real Chromium Playwright POM E2E & Accessibility suite (W3C traceparent, Failure Screenshots & Traces)
 //  - HMAC-SHA256 ingestion into SentinelQA Intelligence Platform
 //  - Rich Jenkins dashboards (JUnit Trends, Allure, Coverage HTML) + Nightly HTML Email Digest
 
@@ -13,7 +15,7 @@ pipeline {
 
     options {
         timestamps()
-        timeout(time: 25, unit: 'MINUTES')
+        timeout(time: 30, unit: 'MINUTES')
         disableConcurrentBuilds()
         buildDiscarder(logRotator(numToKeepStr: '30', artifactNumToKeepStr: '15'))
     }
@@ -28,13 +30,25 @@ pipeline {
     parameters {
         choice(
             name: 'RUN_MODE',
-            choices: ['ci_full', 'nightly_regression', 'api_only', 'e2e_only'],
-            description: 'Select test scope: ci_full (all stages), nightly_regression (full + email), api_only, or e2e_only'
+            choices: [
+                'ci_full',
+                'nightly_regression',
+                'smoke_only',
+                'unit_and_api',
+                'security_only',
+                'e2e_only'
+            ],
+            description: 'Select test scope: ci_full (all gates), nightly_regression (all + email), smoke_only, unit_and_api, security_only, or e2e_only'
+        )
+        string(
+            name: 'MIN_COVERAGE_PCT',
+            defaultValue: '85',
+            description: 'Minimum combined line coverage percentage enforced on full/API builds'
         )
         booleanParam(
             name: 'ENABLE_FLAKY_RETRIES',
             defaultValue: true,
-            description: 'Enable pytest-rerunfailures (--reruns 2) to detect flaky tests automatically'
+            description: 'Enable pytest-rerunfailures (--reruns) to surface and tolerate transient CI flakes'
         )
         booleanParam(
             name: 'PUSH_TO_SENTINELQA',
@@ -55,12 +69,12 @@ pipeline {
 
     environment {
         // Isolated PostgreSQL test database (never touches production blog or SentinelQA DB)
-        TEST_DATABASE_URL = 'postgresql+psycopg://bloguser:blogpass@127.0.0.1:5433/test_blog'
-        DATABASE_URL      = 'postgresql+psycopg://bloguser:blogpass@127.0.0.1:5433/test_blog'
-        SECRET_KEY        = 'jenkins-ci-ephemeral-test-secret-key'
-        S3_BUCKET_NAME    = 'test-bucket'
-        S3_REGION         = 'us-east-1'
-        PW_HEADLESS       = 'true'
+        TEST_DATABASE_URL  = 'postgresql+psycopg://bloguser:blogpass@127.0.0.1:5433/test_blog'
+        DATABASE_URL       = 'postgresql+psycopg://bloguser:blogpass@127.0.0.1:5433/test_blog'
+        SECRET_KEY         = 'jenkins-ci-ephemeral-test-secret-key-32bytes!'
+        S3_BUCKET_NAME     = 'test-bucket'
+        S3_REGION          = 'us-east-1'
+        PW_HEADLESS        = 'true'
         SENTINELQA_API_URL = 'http://127.0.0.1:8000/api/v1'
         SENTINELQA_UI_URL  = 'http://localhost:5173'
     }
@@ -69,15 +83,15 @@ pipeline {
         stage('1. Workspace Prep & Dependency Sync') {
             steps {
                 script {
-                    // Tag nightly cron builds cleanly in SentinelQA
                     def isCron = currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').size() > 0
                     env.IS_NIGHTLY = (isCron || params.RUN_MODE == 'nightly_regression') ? 'true' : 'false'
                     env.SENTINELQA_ENV = (env.IS_NIGHTLY == 'true') ? 'nightly-regression' : 'jenkins-ci'
-                    echo "Build #${env.BUILD_NUMBER} | Mode=${params.RUN_MODE} | Nightly=${env.IS_NIGHTLY} | Env=${env.SENTINELQA_ENV}"
+                    echo "Build #${env.BUILD_NUMBER} | Mode=${params.RUN_MODE} | MinCov=${params.MIN_COVERAGE_PCT}% | Nightly=${env.IS_NIGHTLY} | Env=${env.SENTINELQA_ENV}"
                 }
                 bat '''
                     if exist reports rmdir /s /q reports
                     if exist allure-results rmdir /s /q allure-results
+                    if exist .coverage del /q .coverage
                     mkdir reports
                     mkdir allure-results
                     uv --version
@@ -106,7 +120,22 @@ pipeline {
             }
         }
 
-        stage('3. Alembic Migration Reversibility Gate') {
+        stage('3. Fast Unit Test Gate') {
+            when {
+                expression { params.RUN_MODE in ['ci_full', 'nightly_regression', 'unit_and_api'] }
+            }
+            steps {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    script {
+                        withEnv(['OTEL_OUTPUT_FILE=reports/otel-unit.json']) {
+                            bat 'uv run pytest -m unit -v --junitxml=reports\\junit-unit.xml --alluredir=allure-results --cov=. --cov-report=term-missing'
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('4. Alembic Migration Reversibility Gate') {
             steps {
                 bat '''
                     uv run python scripts\\reset_test_db.py
@@ -118,7 +147,7 @@ pipeline {
             }
         }
 
-        stage('4. API, PostgreSQL, S3 & HTML Test Suite') {
+        stage('5. API, Integration, Contract, Security & Performance Suite') {
             when {
                 expression { params.RUN_MODE != 'e2e_only' }
             }
@@ -126,24 +155,35 @@ pipeline {
                 catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
                     script {
                         def rerunFlag = params.ENABLE_FLAKY_RETRIES ? '--reruns 2 --reruns-delay 1' : ''
+                        def markerExpr = 'not e2e and not unit'
+                        def covFlags = "--cov=. --cov-append --cov-fail-under=${params.MIN_COVERAGE_PCT} --cov-report=term-missing --cov-report=xml:reports\\coverage.xml --cov-report=html:reports\\cov-html"
+
+                        if (params.RUN_MODE == 'smoke_only') {
+                            markerExpr = 'smoke'
+                            covFlags = ''
+                        } else if (params.RUN_MODE == 'security_only') {
+                            markerExpr = 'security'
+                            covFlags = ''
+                        }
+
                         withEnv(['OTEL_OUTPUT_FILE=reports/otel-api.json']) {
-                            bat "uv run pytest -m \"not e2e\" -v ${rerunFlag} --junitxml=reports\\junit-api.xml --alluredir=allure-results --cov=. --cov-report=term-missing --cov-report=xml:reports\\coverage.xml --cov-report=html:reports\\cov-html"
+                            bat "uv run pytest -m \"${markerExpr}\" -v ${rerunFlag} --junitxml=reports\\junit-api.xml --alluredir=allure-results ${covFlags}"
                         }
                     }
                 }
             }
         }
 
-        stage('5. Playwright Chromium Browser E2E Suite') {
+        stage('6. Playwright Chromium UI Automation & Accessibility Suite') {
             when {
-                expression { params.RUN_MODE != 'api_only' }
+                expression { params.RUN_MODE in ['ci_full', 'nightly_regression', 'e2e_only'] }
             }
             steps {
                 catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
                     script {
                         def rerunFlag = params.ENABLE_FLAKY_RETRIES ? '--reruns 1 --reruns-delay 2' : ''
                         withEnv(['OTEL_OUTPUT_FILE=reports/otel-e2e.json']) {
-                            bat "uv run playwright install chromium"
+                            bat 'uv run playwright install chromium'
                             bat "uv run pytest -m e2e -v ${rerunFlag} --junitxml=reports\\junit-e2e.xml --alluredir=allure-results"
                         }
                     }
@@ -154,10 +194,10 @@ pipeline {
 
     post {
         always {
-            // 1. Native Jenkins JUnit Pass/Fail Trend Charts
+            // 1. Native Jenkins JUnit Pass/Fail Trend Charts (Unit + API + E2E)
             junit allowEmptyResults: true, testResults: 'reports\\junit-*.xml'
 
-            // 2. Archive all generated test, coverage, security, OTel & screenshot artifacts
+            // 2. Archive all generated test, coverage, security, OTel, screenshot & Playwright trace artifacts
             archiveArtifacts artifacts: 'reports/**, allure-results/**', allowEmptyArchive: true, fingerprint: true
 
             // 3. Publish Allure Interactive Report & Coverage HTML (graceful if plugin not yet configured)
@@ -246,10 +286,10 @@ pipeline {
             }
         }
         success {
-            echo "Pipeline GREEN — all lint, SAST, Alembic migration, API/S3, and Playwright E2E gates passed."
+            echo "Pipeline GREEN — all Ruff, Bandit, Unit, Alembic, API/Contract/Security/Performance, and Playwright E2E/A11y gates passed."
         }
         failure {
-            echo "Pipeline FAILED — inspect Jenkins JUnit/Allure reports and SentinelQA Failure Intelligence (${env.SENTINELQA_UI_URL}) for AI root-cause triage & Jira draft."
+            echo "Pipeline FAILED — inspect Jenkins JUnit/Allure reports, Playwright traces/screenshots, and SentinelQA (${env.SENTINELQA_UI_URL})."
         }
     }
 }

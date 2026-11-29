@@ -265,6 +265,7 @@ def _write_build_summary(
 ) -> None:
     """Write a Jenkins-sandbox-safe HTML metrics table for nightly Email-ext digests."""
     reports_dir.mkdir(parents=True, exist_ok=True)
+    unit_stats = _parse_junit_stats(reports_dir / "junit-unit.xml")
     api_stats = _parse_junit_stats(reports_dir / "junit-api.xml")
     e2e_stats = _parse_junit_stats(reports_dir / "junit-e2e.xml")
     cov_pct = _parse_coverage_pct(reports_dir / "coverage.xml")
@@ -272,8 +273,9 @@ def _write_build_summary(
 
     rows: list[str] = []
     for title, key, stats in [
-        ("API / PostgreSQL / S3 / HTML Suite", "api", api_stats),
-        ("Playwright Chromium E2E Suite", "e2e", e2e_stats),
+        ("Isolated Unit Test Gate", "unit", unit_stats),
+        ("API / Integration / Contract / Security / Perf Suite", "api", api_stats),
+        ("Playwright Chromium E2E & A11y Suite", "e2e", e2e_stats),
     ]:
         if stats is None:
             continue
@@ -338,6 +340,7 @@ def main() -> int:
         return 0
 
     suites = [
+        ("unit", reports_dir / "junit-unit.xml", reports_dir / "otel-unit.json"),
         ("api", reports_dir / "junit-api.xml", reports_dir / "otel-api.json"),
         ("e2e", reports_dir / "junit-e2e.xml", reports_dir / "otel-e2e.json"),
     ]
