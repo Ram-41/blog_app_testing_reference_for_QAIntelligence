@@ -7,9 +7,10 @@ from fastapi.exception_handlers import (
     request_validation_exception_handler,
 )
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -35,6 +36,25 @@ templates = Jinja2Templates(directory="templates")
 
 app.include_router(users.router, prefix="/api/users", tags=["users"])
 app.include_router(posts.router, prefix="/api/posts", tags=["posts"])
+
+
+@app.get("/health", tags=["health"])
+async def health_liveness():
+    """Fast liveness probe for AWS App Runner / ALB load balancers."""
+    return {"status": "ok"}
+
+
+@app.get("/health/ready", tags=["health"])
+async def health_readiness(db: Annotated[AsyncSession, Depends(get_db)]):
+    """Readiness probe verifying live PostgreSQL connectivity."""
+    try:
+        await db.execute(text("SELECT 1"))
+    except Exception:  # noqa: BLE001 - readiness probe must convert any DB failure to 503
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"status": "unready", "database": "unavailable"},
+        )
+    return {"status": "ready", "database": "connected"}
 
 
 @app.get("/", include_in_schema=False, name="home")

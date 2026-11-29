@@ -68,6 +68,26 @@ pipeline {
             defaultValue: '',
             description: 'Optional recipient email(s) comma-separated (falls back to Jenkins default recipients if blank)'
         )
+        booleanParam(
+            name: 'DEPLOY_TO_AWS',
+            defaultValue: false,
+            description: 'Build linux/amd64 Docker image, push to Amazon ECR, and trigger AWS App Runner deployment (runs only if all test gates pass)'
+        )
+        string(
+            name: 'AWS_REGION',
+            defaultValue: 'ap-south-1',
+            description: 'AWS region for Amazon ECR and AWS App Runner (matches S3 bucket region)'
+        )
+        string(
+            name: 'ECR_REPOSITORY',
+            defaultValue: 'fastapi-blog',
+            description: 'Amazon ECR repository name for the FastAPI Blog container image'
+        )
+        string(
+            name: 'APP_RUNNER_URL',
+            defaultValue: '',
+            description: 'Optional live App Runner HTTPS URL (e.g. https://xxxx.ap-south-1.awsapprunner.com) for post-deploy /health verification'
+        )
     }
 
     environment {
@@ -190,6 +210,46 @@ pipeline {
                         withEnv(['OTEL_OUTPUT_FILE=reports/otel-e2e.json']) {
                             bat 'uv run playwright install chromium'
                             bat "uv run pytest -m e2e -v ${rerunFlag} --junitxml=reports\\junit-e2e.xml --alluredir=allure-results"
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('7. Build, Push to Amazon ECR & Deploy to AWS App Runner') {
+            when {
+                expression { params.DEPLOY_TO_AWS && currentBuild.currentResult != 'FAILURE' }
+            }
+            steps {
+                withCredentials([
+                    string(credentialsId: 'AWS_ACCESS_KEY_ID', variable: 'AWS_ACCESS_KEY_ID'),
+                    string(credentialsId: 'AWS_SECRET_ACCESS_KEY', variable: 'AWS_SECRET_ACCESS_KEY')
+                ]) {
+                    script {
+                        def imageTag = (env.GIT_COMMIT ?: "build-${env.BUILD_NUMBER}").take(12)
+                        withEnv([
+                            "AWS_DEFAULT_REGION=${params.AWS_REGION}",
+                            "ECR_REPO=${params.ECR_REPOSITORY}",
+                            "IMAGE_TAG=${imageTag}"
+                        ]) {
+                            bat '''
+                                for /f "usebackq tokens=*" %%i in (`aws sts get-caller-identity --query Account --output text`) do set AWS_ACCOUNT_ID=%%i
+                                set ECR_REGISTRY=%AWS_ACCOUNT_ID%.dkr.ecr.%AWS_DEFAULT_REGION%.amazonaws.com
+                                set ECR_URI=%ECR_REGISTRY%/%ECR_REPO%
+                                echo [AWS Deploy] Pushing %ECR_URI%:%IMAGE_TAG% and :latest
+
+                                aws ecr get-login-password --region %AWS_DEFAULT_REGION% | docker login --username AWS --password-stdin %ECR_REGISTRY%
+                                docker build --platform linux/amd64 --provenance=false --sbom=false -t %ECR_URI%:%IMAGE_TAG% -t %ECR_URI%:latest .
+                                docker push %ECR_URI%:%IMAGE_TAG%
+                                docker push %ECR_URI%:latest
+                            '''
+                        }
+                        if (params.APP_RUNNER_URL?.trim()) {
+                            def liveUrl = params.APP_RUNNER_URL.trim().replaceAll('/+$', '')
+                            echo "[AWS Deploy] Verifying live health probes on ${liveUrl}..."
+                            bat """
+                                uv run python -c "import time, urllib.request; time.sleep(20); print(urllib.request.urlopen('${liveUrl}/health', timeout=15).read().decode()); print(urllib.request.urlopen('${liveUrl}/health/ready', timeout=15).read().decode())"
+                            """
                         }
                     }
                 }

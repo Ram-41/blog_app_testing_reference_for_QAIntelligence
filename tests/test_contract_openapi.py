@@ -28,6 +28,8 @@ class TestOpenAPIAndContracts:
             assert html_route not in paths, f"HTML route leaked into OpenAPI schema: {html_route}"
 
         expected_contract = {
+            "/health": {"get"},
+            "/health/ready": {"get"},
             "/api/users": {"post"},
             "/api/users/token": {"post"},
             "/api/users/me": {"get"},

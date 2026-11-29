@@ -80,10 +80,11 @@ async def create_user(user: UserCreate, db: Annotated[AsyncSession, Depends(get_
             detail="Email already registered",
         )
 
+    password_hash = await run_in_threadpool(hash_password, user.password)
     new_user = models.User(
         username=user.username,
         email=user.email.lower(),
-        password_hash=hash_password(user.password),
+        password_hash=password_hash,
     )
     db.add(new_user)
     await db.commit()
@@ -105,9 +106,14 @@ async def login_for_access_token(
     )
     user = result.scalars().first()
 
-    # Verify user exists and password is correct
+    # Verify user exists and password is correct (offload CPU-heavy Argon2id off the event loop)
     # Don't reveal which one failed (security best practice)
-    if not user or not verify_password(form_data.password, user.password_hash):
+    password_valid = (
+        await run_in_threadpool(verify_password, form_data.password, user.password_hash)
+        if user
+        else False
+    )
+    if not user or not password_valid:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
@@ -213,7 +219,7 @@ async def reset_password(
             detail="Invalid or expired reset token",
         )
 
-    user.password_hash = hash_password(request_data.new_password)
+    user.password_hash = await run_in_threadpool(hash_password, request_data.new_password)
 
     await db.execute(
         sql_delete(models.PasswordResetToken).where(
@@ -233,13 +239,21 @@ async def change_password(
     current_user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    if not verify_password(password_data.current_password, current_user.password_hash):
+    password_valid = await run_in_threadpool(
+        verify_password,
+        password_data.current_password,
+        current_user.password_hash,
+    )
+    if not password_valid:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Current password is incorrect",
         )
 
-    current_user.password_hash = hash_password(password_data.new_password)
+    current_user.password_hash = await run_in_threadpool(
+        hash_password,
+        password_data.new_password,
+    )
 
     await db.execute(
         sql_delete(models.PasswordResetToken).where(
