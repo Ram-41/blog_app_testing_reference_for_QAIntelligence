@@ -21,9 +21,12 @@ pipeline {
     }
 
     triggers {
-        // Automatic Nightly Full Regression at ~2:00 AM every night
+        // 1. Automatic Nightly Full Regression at ~2:00 AM every night
         cron('H 2 * * *')
-        // Real-time build on GitHub push webhooks (if configured)
+        // 2. Auto-build on every GitHub push:
+        //    - pollSCM detects pushes automatically even on local (localhost) Jenkins
+        //    - githubPush fires instantly if a GitHub webhook is also configured
+        pollSCM('H/2 * * * *')
         githubPush()
     }
 
@@ -84,9 +87,11 @@ pipeline {
             steps {
                 script {
                     def isCron = currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').size() > 0
+                    def isScm  = currentBuild.getBuildCauses('hudson.triggers.SCMTrigger$SCMTriggerCause').size() > 0
+                    def triggerType = isCron ? 'nightly-cron' : (isScm ? 'git-push-scm' : 'manual')
                     env.IS_NIGHTLY = (isCron || params.RUN_MODE == 'nightly_regression') ? 'true' : 'false'
                     env.SENTINELQA_ENV = (env.IS_NIGHTLY == 'true') ? 'nightly-regression' : 'jenkins-ci'
-                    echo "Build #${env.BUILD_NUMBER} | Mode=${params.RUN_MODE} | MinCov=${params.MIN_COVERAGE_PCT}% | Nightly=${env.IS_NIGHTLY} | Env=${env.SENTINELQA_ENV}"
+                    echo "Build #${env.BUILD_NUMBER} | Trigger=${triggerType} | Mode=${params.RUN_MODE} | MinCov=${params.MIN_COVERAGE_PCT}% | Nightly=${env.IS_NIGHTLY} | Env=${env.SENTINELQA_ENV}"
                 }
                 bat '''
                     if exist reports rmdir /s /q reports

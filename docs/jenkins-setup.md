@@ -40,6 +40,10 @@ $env:PW_HEADLESS="false"; uv run pytest -m e2e -v
 1. **Create Pipeline Job**:
    - In Jenkins (`http://127.0.0.1:8080`), create a **Pipeline** job (e.g., `fastapi-blog-ci`).
    - Under **Pipeline -> Definition**, choose **Pipeline script from SCM** -> **Git** -> point to your repository and branch `*/main` with Script Path `Jenkinsfile`.
+   - Run **Build Now** once manually after creating/updating the job so Jenkins registers the `triggers` (`pollSCM('H/2 * * * *')`, `githubPush()`, and nightly `cron('H 2 * * *')`) and parameters from `Jenkinsfile`.
+   - From then on, Jenkins will automatically trigger in both scenarios:
+     - **Every GitHub Push**: detected automatically via `Poll SCM` every ~2 minutes (works locally on `127.0.0.1` without a tunnel) or instantly via `githubPush()` webhook.
+     - **Overnight Full Regression**: runs automatically every night at ~2:00 AM (`cron('H 2 * * *')`) and tags runs as `nightly-regression`.
 2. **Recommended Jenkins Plugins**:
    - `junit` (JUnit test trend charts)
    - `allure-jenkins-plugin` (interactive Allure reports)
